@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>声音数字化演示：采样·量化·编码</title>
+  <style>
+    body {
+      font-family: "Microsoft YaHei", sans-serif;
+      background: #1a1a2e;
+      color: #e0e0e0;
+      text-align: center;
+      padding: 20px;
+      margin: 0;
+    }
+    .container {
+      max-width: 900px;
+      margin: 0 auto;
+      background: #16213e;
+      border-radius: 15px;
+      padding: 30px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+    }
+    h1 { color: #0f3460; text-shadow: 0 0 5px #e94560; color: #e94560; }
+    
+    /* 画布区域 */
+    canvas {
+      background: #0f3460;
+      border-radius: 10px;
+      border: 2px solid #533483;
+      margin: 20px 0;
+      cursor: crosshair;
+    }
+
+    /* 控制面板 */
+    .controls {
+      display: flex;
+      justify-content: space-around;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+      background: rgba(255,255,255,0.05);
+      padding: 20px;
+      border-radius: 10px;
+    }
+    .control-group {
+      margin: 10px;
+      width: 40%;
+    }
+    label { display: block; margin-bottom: 10px; font-weight: bold; color: #4cc9f0; }
+    input[type=range] { width: 100%; }
+    
+    /* 数据显示区 */
+    .data-panel {
+      display: flex;
+      justify-content: space-between;
+      background: #000;
+      padding: 15px;
+      border-radius: 8px;
+      font-family: "Consolas", monospace;
+      color: #0f0;
+      font-size: 1.1em;
+      text-align: left;
+    }
+    .highlight { color: #fca311; font-weight: bold; }
+
+    .btn-play {
+      background: #e94560;
+      color: white;
+      border: none;
+      padding: 10px 30px;
+      font-size: 1.2em;
+      border-radius: 50px;
+      cursor: pointer;
+      margin-top: 20px;
+      transition: 0.3s;
+    }
+    .btn-play:hover { background: #c72c41; transform: scale(1.05); }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <h1>🔊 声音数字化原理演示</h1>
+  <p>拖动滑块，观察模拟信号如何变为数字信号（0和1）</p>
+
+  <!-- 控制区 -->
+  <div class="controls">
+    <div class="control-group">
+      <label>1. 采样频率 (时间切片密度): <span id="sample-val" class="highlight">10</span> Hz</label>
+      <input type="range" id="sample-rate" min="4" max="40" value="10" step="1">
+    </div>
+    <div class="control-group">
+      <label>2. 量化位数 (振幅精度): <span id="bit-val" class="highlight">3</span> bit</label>
+      <input type="range" id="bit-depth" min="1" max="4" value="3" step="1">
+    </div>
+  </div>
+
+  <!-- 绘图区 -->
+  <canvas id="waveCanvas" width="800" height="300"></canvas>
+
+  <!-- 数据展示 -->
+  <div class="data-panel">
+    <div>当前采样点序号: <span id="point-idx">-</span></div>
+    <div>量化后的数值: <span id="quant-val">-</span></div>
+    <div>最终二进制编码: <span id="bin-code">-</span></div>
+  </div>
+
+  <button class="btn-play" onclick="toggleAnimation()">▶ 播放/暂停 扫描动画</button>
+</div>
+
+<script>
+  const canvas = document.getElementById('waveCanvas');
+  const ctx = canvas.getContext('2d');
+  const width = canvas.width;
+  const height = canvas.height;
+  const centerY = height / 2;
+
+  // 状态变量
+  let isPlaying = false;
+  let animationId;
+  let scanX = 0; // 扫描线位置
+  
+  // 参数
+  let sampleRate = 10; // 采样率 (决定网格宽度)
+  let bitDepth = 3;    // 量化位数 (决定层级)
+  
+  // 模拟原始正弦波数据
+  function getOriginalY(x) {
+    // 一个简单的正弦波 + 一点杂波模拟真实声音
+    const freq = 0.02;
+    return Math.sin(x * freq) * (height * 0.4);
+  }
+
+  // 初始化
+  function init() {
+    draw();
+  }
+
+  // 核心绘制函数
+  function draw() {
+    ctx.clearRect(0, 0, width, height);
+
+    // 1. 绘制量化网格 (水平线)
+    const levels = Math.pow(2, bitDepth);
+    const stepY = height / levels;
+    
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= levels; i++) {
+      let y = i * stepY;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(width, y);
+      ctx.stroke();
+      
+      // 标记层级编号
+      ctx.fillStyle = 'rgba(255,255,255,0.3)';
+      ctx.fillText((levels - 1 - i).toString(), 5, y + 15);
+    }
+
+    // 2. 绘制采样网格 (垂直线)
+    const sampleStep = width / sampleRate;
+    for (let i = 0; i <= sampleRate; i++) {
+      let x = i * sampleStep;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, height);
+      ctx.stroke();
+    }
+
+    // 3. 绘制原始模拟波形 (平滑曲线)
+    ctx.strokeStyle = '#4cc9f0'; // 亮蓝色
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    for (let x = 0; x < width; x++) {
+      let y = centerY - getOriginalY(x);
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // 4. 绘制量化后的波形 (阶梯波) 和 采样点
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#e94560'; // 红色
+    
+    // 计算当前扫描位置应该显示到哪里
+    let limitX = isPlaying ? scanX : width;
+    
+    ctx.beginPath();
+    let firstPoint = true;
+    
+    // 遍历每一个采样区间
+    for (let i = 0; i < sampleRate; i++) {
+      let xStart = i * sampleStep;
+      let xEnd = (i + 1) * sampleStep;
+      
+      if (xStart > limitX) break;
+
+      // 采样：取区间中间的值作为代表（或者左端点，这里取中间更平滑）
+      let sampleX = xStart + sampleStep / 2;
+      let rawY = getOriginalY(sampleX); // 相对于中心的偏移
+      let absoluteY = centerY - rawY;   // 画布坐标
+
+      // 量化：映射到最近的层级
+      // 将 absoluteY 映射到 0 ~ levels-1
+      let levelIndex = Math.floor(absoluteY / stepY);
+      // 限制边界
+      if(levelIndex >= levels) levelIndex = levels - 1;
+      if(levelIndex < 0) levelIndex = 0;
+
+      // 量化后的Y坐标 (取该层级的中间)
+      let quantizedY = levelIndex * stepY + stepY / 2;
+
+      // 绘制阶梯线
+      let drawXEnd = Math.min(xEnd, limitX);
+      
+      if (firstPoint) {
+        ctx.moveTo(xStart, quantizedY);
+        firstPoint = false;
+      }
+      ctx.lineTo(drawXEnd, quantizedY);
+      
+      // 如果是当前扫描到的点，高亮显示数据
+      if (isPlaying && xStart <= scanX && xEnd > scanX) {
+        // 绘制采样点
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(sampleX - 3, quantizedY - 3, 6, 6);
+        
+        // 更新UI数据
+        updateDataPanel(i, levelIndex, bitDepth);
+      }
+    }
+    ctx.stroke();
+
+    // 5. 绘制扫描线
+    if (isPlaying) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.moveTo(scanX, 0);
+      ctx.lineTo(scanX, height);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      
+      scanX += 2; // 扫描速度
+      if (scanX > width) {
+        scanX = 0; // 循环
+      }
+      animationId = requestAnimationFrame(draw);
+    }
+  }
+
+  function updateDataPanel(idx, val, bits) {
+    document.getElementById('point-idx').innerText = idx + 1;
+    document.getElementById('quant-val').innerText = val;
+    // 转二进制，补齐位数
+    let bin = val.toString(2).padStart(bits, '0');
+    document.getElementById('bin-code').innerText = bin;
+  }
+
+  function toggleAnimation() {
+    isPlaying = !isPlaying;
+    if (isPlaying) {
+      draw();
+    } else {
+      cancelAnimationFrame(animationId);
+      // 重置显示
+      document.getElementById('point-idx').innerText = "-";
+      document.getElementById('quant-val').innerText = "-";
+      document.getElementById('bin-code').innerText = "-";
+      draw(); // 重绘静止画面
+    }
+  }
+
+  // 事件监听
+  document.getElementById('sample-rate').addEventListener('input', function(e) {
+    sampleRate = parseInt(e.target.value);
+    document.getElementById('sample-val').innerText = sampleRate;
+    if (!isPlaying) draw();
+  });
+
+  document.getElementById('bit-depth').addEventListener('input', function(e) {
+    bitDepth = parseInt(e.target.value);
+    document.getElementById('bit-val').innerText = bitDepth;
+    if (!isPlaying) draw();
+  });
+
+  // 启动
+  init();
+
+</script>
+
+</body>
+</html>
